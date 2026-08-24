@@ -1,10 +1,16 @@
 ---
 name: gh-pr
 description: GitHub PR を作成・編集する。タイトル・説明文の生成、ユーザー承認、gh pr create / edit の実行までを一括で行う。
-argument-hint: "[--base <branch>]"
+argument-hint: "[ブランチ名] [--base <branch>]"
 ---
 
 # gh-pr スキル
+
+## 引数
+
+引数 `$ARGUMENTS` の位置引数を PR の元ブランチ `<head-branch>` として扱う。省略時は現在のブランチ。`--base <branch>` は base の上書き。
+
+`<head-branch>` にチェックアウトしていなくても PR を作成・編集できる。作業ツリーの未コミット変更は PR に含まれず、指定ブランチのコミットだけが対象になる。
 
 ## 手順
 
@@ -12,9 +18,13 @@ argument-hint: "[--base <branch>]"
 
 まず以下を**並列**で実行:
 
-- `gh pr view --json url,title,body,baseRefName`（既存 PR の有無。あれば編集モード、なければ作成モード）
+- `gh pr view <head-branch> --json url,title,body,baseRefName`（既存 PR の有無。あれば編集モード、なければ作成モード）
 - `gh repo view --json defaultBranchRef -q .defaultBranchRef.name`（デフォルトブランチ）
-- `git status -sb`（push 済みか、未コミットの変更がないか）
+- `git status -sb`（未コミットの変更がないか）
+- `git rev-parse --verify --quiet refs/heads/<head-branch>`（ローカルに存在するか）
+- `git ls-remote --heads origin <head-branch>`（origin に存在するか）
+
+ローカルにも origin にも無いブランチ名が指定された場合は、タイポとみなして**中断する**。
 
 結果から `<base-branch>` を次の優先順で決め、`base="origin/<base-branch>"` を後続のコマンドに使う:
 
@@ -22,16 +32,22 @@ argument-hint: "[--base <branch>]"
 2. 既存 PR の `baseRefName`（編集モードで PR が default branch 以外に向いている場合、diff の基準を PR に合わせる）
 3. デフォルトブランチ
 
-**ローカルの `main` / `master` を `<base>` に使ってはならない。** 必ず `origin/` 付きのリモート追跡ブランチを使い、**diff を取る前に `git fetch origin <base-branch>` を実行する**。base が古いと、マージ済みの他人の変更が diff とコミット一覧に混入する。
+**ローカルの `main` / `master` を `<base>` に使ってはならない。** 必ず `origin/` 付きのリモート追跡ブランチを使い、**diff を取る前に `git fetch origin <base-branch>` を実行する**。base が古いと、マージ済みの他人の変更が diff とコミット一覧に混入する。`<head-branch>` が origin にある場合は `git fetch origin <base-branch> <head-branch>` でまとめて取得する。別マシンや別 worktree から push された分がローカルに無いと、diff が実際の PR とずれる。
 
 `gh` が使えないリモート（GitHub 以外）では `git symbolic-ref --short refs/remotes/origin/HEAD` で代替する。
 
-現在のブランチが `<base-branch>` と同じ場合、その PR は作れない。**ステップ2 に進まず中断し**、作業ブランチへの切り替えを促す。承認を取ったあとに `gh pr create` が失敗する形にしない。
+`<head-branch>` が `<base-branch>` と同じ場合、その PR は作れない。**ステップ2 に進まず中断し**、作業ブランチへの切り替えかブランチ名の指定を促す。承認を取ったあとに `gh pr create` が失敗する形にしない。
 
-fetch 後、以下を**並列**で実行:
+fetch 後、diff の基準 `<head>` を決める:
 
-- `git log <base>..HEAD --oneline`（ブランチのコミット一覧）
-- `git diff <base>...HEAD --stat`（変更ファイルの全体像）
+- ローカルにのみ存在 → `<head-branch>`
+- origin にのみ存在 → `origin/<head-branch>`
+- 両方に存在 → `git rev-list --left-right --count origin/<head-branch>...<head-branch>` で比較する。ローカルが進んでいる（未 push）ならローカル、遅れているなら `origin/<head-branch>` を使いその旨を提示する。分岐している場合は force push が必要になるため**中断して報告する**
+
+そのうえで以下を**並列**で実行:
+
+- `git log <base>..<head> --oneline`（ブランチのコミット一覧）
+- `git diff <base>...<head> --stat`（変更ファイルの全体像）
 - PR テンプレートの確認: `.github/pull_request_template.md`（あれば構成はテンプレートに従う。チェックリストは正直に埋め、未実施の項目を `[x]` にしない）
 - 言語判定: 既存 PR やコミットログに合わせる（git-commit スキルと同じ基準）
 
@@ -112,7 +128,8 @@ PR は提案である。説明文の役割は課題への共感を得ること�
 - タイトル
 - 本文の全文
 - base ブランチ（既定と異なる場合は、なぜその base かも添える）
-- push が未実施の場合はその旨（承認後に `git push -u origin <branch>` を実行する）
+- `<head-branch>` が現在のブランチと異なる場合は、チェックアウトしていないブランチへの操作であること
+- push が未実施の場合はその旨（承認後に `git push -u origin <head-branch>` を実行する）
 - 編集モードの場合は変更前後の差分。既存 PR の base を付け替える場合は変更前後の base を明示する
 
 確認を選択ダイアログで取る場合、タイトルと本文の全文を選択肢の preview に入れる。「上記の内容」「直前のメッセージを参照」のようにダイアログ外への参照で済ませない。
@@ -121,19 +138,19 @@ PR は提案である。説明文の役割は課題への共感を得ること�
 
 承認後に順次実行:
 
-1. 未 push なら `git push -u origin <ブランチ名>`
+1. 未 push なら `git push -u origin <head-branch>`（チェックアウトしていなくても実行できる）
 2. 作成または編集（本文は HEREDOC で渡す）:
 
 ```bash
-gh pr create --base <base-branch> --title "タイトル" --body "$(cat <<'EOF'
+gh pr create --base <base-branch> --head <head-branch> --title "タイトル" --body "$(cat <<'EOF'
 本文
 EOF
 )"
 ```
 
-`--base` にはリモート追跡ブランチ名（`origin/` 付き）ではなくブランチ名を渡す。
+`--base` / `--head` にはリモート追跡ブランチ名（`origin/` 付き）ではなくブランチ名を渡す。
 
-編集モードでは `gh pr edit` に同じ形式で `--title` / `--body` を渡す。base の付け替えは、ユーザーが `--base` を指定したときだけ `gh pr edit --base <base-branch>` を実行する。
+編集モードでは `gh pr edit <head-branch>` に同じ形式で `--title` / `--body` を渡す。base の付け替えは、ユーザーが `--base` を指定したときだけ `gh pr edit <head-branch> --base <base-branch>` を実行する。
 
 レビュー中に変更内容が説明文と食い違ったら、マージ前に説明文を更新する（説明文は将来の開発者が読む永続的な記録のため）。
 
